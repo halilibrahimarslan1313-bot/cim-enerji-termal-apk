@@ -1,0 +1,17 @@
+{
+  "projectName": "Örnek GES Sahası (4 Masa × 2 Sıra)",
+  "siteCode": "CIM-GES-01",
+  "rowsPerTable": 2,
+  "numberingMode": "perRow",
+  "description": "Teknik şartname Şekil 2 ve Şekil 3'e uygun örnek saha şablonu. Gerçek sahalar için kendi .json veya .csv dosyanızı yükleyebilirsiniz.",
+  "rows": [
+    { "globalRow": 1, "panelCount": 20, "label": "1. Masa Üst Sıra" },
+    { "globalRow": 2, "panelCount": 20, "label": "1. Masa Alt Sıra" },
+    { "globalRow": 3, "panelCount": 25, "label": "2. Masa Üst Sıra" },
+    { "globalRow": 4, "panelCount": 25, "label": "2. Masa Alt Sıra" },
+    { "globalRow": 5, "panelCount": 20, "label": "3. Masa Üst Sıra" },
+    { "globalRow": 6, "panelCount": 20, "label": "3. Masa Alt Sıra" },
+    { "globalRow": 7, "panelCount": 20, "label": "4. Masa Üst Sıra" },
+    { "globalRow": 8, "panelCount": 20, "label": "4. Masa Alt Sıra" }
+  ]
+}

@@ -1,0 +1,79 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Cim Enerji Termal APK Derle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Flutter kur (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Flutter sürümü ve doktor kontrolü
+        run: flutter --version
+
+      - name: Bağımlılıkları yükle
+        run: flutter pub get
+
+      - name: Kod analizi (flutter analyze)
+        run: flutter analyze
+
+      - name: Birim testleri çalıştır
+        run: flutter test
+
+      - name: Release APK derle
+        run: flutter build apk --release --target-platform android-arm,android-arm64
+
+      - name: Debug APK derle
+        run: flutter build apk --debug
+
+      - name: APK dosyalarını yeniden adlandır
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/CimEnerji-Termal-release.apk
+          cp build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/CimEnerji-Termal-debug.apk
+
+      - name: Release APK'yı GitHub Artifact olarak yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: CimEnerji-Termal-Release-APK
+          path: build/app/outputs/flutter-apk/CimEnerji-Termal-release.apk
+          retention-days: 90
+
+      - name: Debug APK'yı GitHub Artifact olarak yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: CimEnerji-Termal-Debug-APK
+          path: build/app/outputs/flutter-apk/CimEnerji-Termal-debug.apk
+          retention-days: 30
+
+      - name: Etiket (v*) varsa GitHub Release oluştur
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/app/outputs/flutter-apk/CimEnerji-Termal-release.apk
+            build/app/outputs/flutter-apk/CimEnerji-Termal-debug.apk
+          generate_release_notes: true
