@@ -237,23 +237,40 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Dosya Yükle (.json, .csv, .txt)
+  /// Dosya Yükle (.json, .csv, .txt, .dxf)
   Future<String?> pickAndLoadProjectFile() async {
     try {
       final picked = await FilePicker.pickFiles(
         dialogTitle: 'GES Sahası Proje Dosyası Seçin',
-        type: FileType.custom,
-        allowedExtensions: ['json', 'csv', 'txt'],
+        // Android .dxf uzantısını tanımadığı için filtre aşağıda yapılır.
+        type: FileType.any,
       );
       if (picked.isEmpty) return null;
 
       final file = picked.first;
-      final content = await file.xFile.readAsString();
-      final parsed = ProjectParserService.parseFromContent(
-        content: content,
-        fileName: file.name,
-        fallbackRowsPerTable: project.rowsPerTable,
-      );
+      final extension = file.name.split('.').last.toLowerCase();
+      if (!['json', 'csv', 'txt', 'dxf'].contains(extension)) {
+        throw const FormatException(
+          'Yalnızca .json, .csv, .txt veya .dxf dosyası seçin.',
+        );
+      }
+      final GesProject parsed;
+      if (extension == 'dxf') {
+        // ANSI kodlu DXF dosyaları da açılsın diye hatalı karakterler atlanır.
+        parsed = DxfParserService.parse(
+          content: utf8.decode(
+            await file.xFile.readAsBytes(),
+            allowMalformed: true,
+          ),
+          fileName: file.name,
+        );
+      } else {
+        parsed = ProjectParserService.parseFromContent(
+          content: await file.xFile.readAsString(),
+          fileName: file.name,
+          fallbackRowsPerTable: project.rowsPerTable,
+        );
+      }
 
       // Mevcut oturumu tamamlandı işaretle ve yeni proje ile yeni oturum aç
       if (sessionId.isNotEmpty) {
@@ -789,5 +806,211 @@ class AppController extends ChangeNotifier {
     _pollTimer?.cancel();
     esp32.dispose();
     super.dispose();
+  }
+}
+
+class _Seg {
+  final double x1, y1, x2, y2;
+  _Seg(double ax, double ay, double bx, double by)
+      : x1 = ax < bx ? ax : bx,
+        y1 = ay < by ? ay : by,
+        x2 = ax < bx ? bx : ax,
+        y2 = ay < by ? by : ay;
+  bool get horizontal => (y2 - y1).abs() < _tol && x2 - x1 > _tol;
+  bool get vertical => (x2 - x1).abs() < _tol && y2 - y1 > _tol;
+}
+
+class _Box {
+  final double x1, y1, x2, y2;
+  _Box(this.x1, this.y1, this.x2, this.y2);
+}
+
+const _tol = 0.005;
+
+/// Metin (ASCII) DXF saha çizimlerini okur.
+/// Masalar "MASA" adlı, paneller "PANEL" adlı katmanlarda; LINE veya
+/// LWPOLYLINE ile çizilmiş ve yatay/dikey (döndürülmemiş) olmalıdır.
+class DxfParserService {
+  static GesProject parse({
+    required String content,
+    required String fileName,
+  }) {
+    final frames = <_Seg>[];
+    final panels = <_Seg>[];
+    _readSegments(content, frames, panels);
+
+    final tables = _rectangles(frames);
+    if (tables.isEmpty || panels.isEmpty) {
+      throw const FormatException(
+        'DXF dosyasında masa ve panel çizimi bulunamadı. '
+        '"MASA" ve "PANEL" katmanları gerekli.',
+      );
+    }
+
+    // Alttan üste, soldan sağa (M1, M2, ... sırası).
+    tables.sort((a, b) => (a.y1 - b.y1).abs() > 0.5
+        ? a.y1.compareTo(b.y1)
+        : a.x1.compareTo(b.x1));
+
+    panels.sort((a, b) => a.x1.compareTo(b.x1));
+
+    final rows = <GesRow>[];
+    var rowsPerTable = 1;
+    for (var t = 0; t < tables.length; t++) {
+      final counts = _panelRows(tables[t], _inside(tables[t], panels));
+      if (counts.length > rowsPerTable) rowsPerTable = counts.length;
+      for (var r = 0; r < counts.length; r++) {
+        rows.add(GesRow(
+          globalRow: rows.length + 1,
+          panelCount: counts[r],
+          label: '${t + 1}. Masa ${r + 1}. Sıra',
+        ));
+      }
+    }
+    if (rows.isEmpty) {
+      throw const FormatException('DXF masalarının içinde panel bulunamadı.');
+    }
+
+    final dot = fileName.lastIndexOf('.');
+    return GesProject(
+      id: 'proj_${DateTime.now().millisecondsSinceEpoch}',
+      projectName: dot > 0 ? fileName.substring(0, dot) : fileName,
+      siteCode: 'GES',
+      rowsPerTable: rowsPerTable.clamp(1, 4),
+      numberingMode: NumberingMode.perRow,
+      rows: rows,
+      loadedAt: DateTime.now(),
+    );
+  }
+
+  static void _readSegments(String content, List<_Seg> frames, List<_Seg> panels) {
+    final lines = content.split('\n');
+    var type = '';
+    var layer = '';
+    var closed = false;
+    var inEntities = false;
+    final v = <int, double>{};
+    final points = <List<double>>[];
+
+    void flush() {
+      final upper = layer.toUpperCase();
+      final target = upper.contains('PANEL')
+          ? panels
+          : (upper.contains('MASA') ? frames : null);
+      if (inEntities && target != null) {
+        if (type == 'LINE') {
+          target.add(_Seg(v[10] ?? 0, v[20] ?? 0, v[11] ?? 0, v[21] ?? 0));
+        } else if (type == 'LWPOLYLINE') {
+          for (var i = 0; i < points.length; i++) {
+            if (i == points.length - 1 && !closed) break;
+            final a = points[i];
+            final b = points[(i + 1) % points.length];
+            target.add(_Seg(a[0], a[1], b[0], b[1]));
+          }
+        }
+      }
+      v.clear();
+      points.clear();
+      layer = '';
+      closed = false;
+    }
+
+    for (var i = 0; i + 1 < lines.length; i += 2) {
+      final code = int.tryParse(lines[i].trim());
+      final value = lines[i + 1].trim();
+      if (code == 0) {
+        flush();
+        type = value;
+        if (value == 'ENDSEC') inEntities = false;
+      } else if (code == 2 && type == 'SECTION') {
+        inEntities = value == 'ENTITIES';
+      } else if (code == 8) {
+        layer = value;
+      } else if (code == 70 && type == 'LWPOLYLINE') {
+        closed = ((int.tryParse(value) ?? 0) & 1) == 1;
+      } else if (code == 10 && type == 'LWPOLYLINE') {
+        points.add([double.tryParse(value) ?? 0, 0]);
+      } else if (code == 20 && type == 'LWPOLYLINE' && points.isNotEmpty) {
+        points.last[1] = double.tryParse(value) ?? 0;
+      } else if (code == 10 || code == 20 || code == 11 || code == 21) {
+        v[code!] = double.tryParse(value) ?? 0;
+      }
+    }
+    flush();
+  }
+
+  /// Aynı genişlikteki yatay çizgileri alt/üst kenar olarak eşleştirir.
+  static List<_Box> _rectangles(List<_Seg> segs) {
+    final groups = <String, List<_Seg>>{};
+    for (final s in segs.where((s) => s.horizontal)) {
+      groups
+          .putIfAbsent(
+              '${s.x1.toStringAsFixed(2)}_${s.x2.toStringAsFixed(2)}', () => [])
+          .add(s);
+    }
+    final boxes = <_Box>[];
+    for (final g in groups.values) {
+      g.sort((a, b) => a.y1.compareTo(b.y1));
+      for (var i = 0; i + 1 < g.length; i += 2) {
+        boxes.add(_Box(g[i].x1, g[i].y1, g[i].x2, g[i + 1].y1));
+      }
+    }
+    return boxes;
+  }
+
+  static List<_Seg> _inside(_Box b, List<_Seg> sorted) {
+    var lo = 0, hi = sorted.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (sorted[mid].x1 < b.x1 - _tol) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final result = <_Seg>[];
+    for (var i = lo; i < sorted.length && sorted[i].x1 <= b.x2 + _tol; i++) {
+      final s = sorted[i];
+      if (s.x2 <= b.x2 + _tol && s.y1 >= b.y1 - _tol && s.y2 <= b.y2 + _tol) {
+        result.add(s);
+      }
+    }
+    return result;
+  }
+
+  /// Bir masadaki her panel sırasının panel sayısı (üstten alta).
+  static List<int> _panelRows(_Box t, List<_Seg> segs) {
+    if (segs.isEmpty) return [];
+    final width = t.x2 - t.x1;
+    final height = t.y2 - t.y1;
+
+    // Izgara çizimi: çizgiler masayı boydan boya böler.
+    final isGrid = segs.every((s) =>
+        (s.horizontal && (s.x2 - s.x1 - width).abs() < 0.05) ||
+        (s.vertical && (s.y2 - s.y1 - height).abs() < 0.05));
+    if (isGrid) {
+      int inner(Iterable<double> values, double min, double max) => values
+          .where((v) => v > min + 0.05 && v < max - 0.05)
+          .map((v) => v.toStringAsFixed(2))
+          .toSet()
+          .length;
+      final cols =
+          inner(segs.where((s) => s.vertical).map((s) => s.x1), t.x1, t.x2) + 1;
+      final rowCount =
+          inner(segs.where((s) => s.horizontal).map((s) => s.y1), t.y1, t.y2) + 1;
+      return List.filled(rowCount, cols);
+    }
+
+    // Ayrı dikdörtgen olarak çizilmiş paneller.
+    final counts = <String, int>{};
+    final tops = <String, double>{};
+    for (final box in _rectangles(segs)) {
+      final key = box.y1.toStringAsFixed(2);
+      counts[key] = (counts[key] ?? 0) + 1;
+      tops[key] = box.y1;
+    }
+    final keys = counts.keys.toList()
+      ..sort((a, b) => tops[b]!.compareTo(tops[a]!));
+    return [for (final k in keys) counts[k]!];
   }
 }
