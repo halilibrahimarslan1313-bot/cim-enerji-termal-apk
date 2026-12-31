@@ -82,16 +82,33 @@ class GesRow {
   final int panelCount;
   final String? label;
 
+  /// DXF'ten okunan masa numarası ve konumu (panel eni / boyu biriminde).
+  final int? table;
+  final double? x;
+  final double? top;
+  final double? bottom;
+
   const GesRow({
     required this.globalRow,
     required this.panelCount,
     this.label,
+    this.table,
+    this.x,
+    this.top,
+    this.bottom,
   });
+
+  bool get hasPosition =>
+      table != null && x != null && top != null && bottom != null;
 
   Map<String, dynamic> toJson() => {
         'globalRow': globalRow,
         'panelCount': panelCount,
         if (label != null) 'label': label,
+        if (table != null) 'table': table,
+        if (x != null) 'x': x,
+        if (top != null) 'top': top,
+        if (bottom != null) 'bottom': bottom,
       };
 
   factory GesRow.fromJson(Map<String, dynamic> json, int fallbackIndex) {
@@ -105,6 +122,10 @@ class GesRow {
       globalRow: rowNum,
       panelCount: count < 1 ? 1 : count,
       label: json['label']?.toString(),
+      table: _parseInt(json['table']),
+      x: (json['x'] as num?)?.toDouble(),
+      top: (json['top'] as num?)?.toDouble(),
+      bottom: (json['bottom'] as num?)?.toDouble(),
     );
   }
 }
