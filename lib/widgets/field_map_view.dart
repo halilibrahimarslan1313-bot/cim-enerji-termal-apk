@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -297,7 +298,7 @@ class _FieldMapViewState extends State<FieldMapView> {
                     transformationController: _transformController,
                     constrained: false,
                     boundaryMargin: const EdgeInsets.all(120),
-                    minScale: 0.25,
+                    minScale: 0.02,
                     maxScale: 3.5,
                     panEnabled: !_gestureArmed,
                     scaleEnabled: !_gestureArmed,
@@ -306,12 +307,16 @@ class _FieldMapViewState extends State<FieldMapView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          for (final tableEntry in tables.entries)
-                            _buildTableCard(
-                              tableNumber: tableEntry.key,
-                              rows: tableEntry.value,
-                              controller: c,
-                            ),
+                          if (proj.rows.isNotEmpty &&
+                              proj.rows.every((r) => r.hasPosition))
+                            ..._buildSite(c)
+                          else
+                            for (final tableEntry in tables.entries)
+                              _buildTableCard(
+                                tableNumber: tableEntry.key,
+                                rows: tableEntry.value,
+                                controller: c,
+                              ),
                         ],
                       ),
                     ),
@@ -345,6 +350,78 @@ class _FieldMapViewState extends State<FieldMapView> {
         // Harita altındaki aktif hata / yön bilgisi (Şekil 1 kırmızı açıklama satırı)
         _buildBottomHighlightBar(c),
       ],
+    );
+  }
+
+  /// Masaları sahadaki yerleşimine göre, yolları boş bırakarak çizer.
+  List<Widget> _buildSite(AppController c) {
+    final bands = buildSiteBands(c.project.rows);
+    final sideLimit = roadLimit([
+      for (final b in bands) ...b.gaps.skip(1),
+    ]);
+    final aboveLimit = roadLimit(bands.map((b) => b.gapAbove));
+
+    var width = 0.0;
+    for (final b in bands) {
+      var w = 0.0;
+      for (var i = 0; i < b.tables.length; i++) {
+        final count = b.tables[i].map((r) => r.panelCount).reduce(
+              (a, x) => a > x ? a : x,
+            );
+        w += b.gaps[i] * 38 + count * 38 + 142;
+      }
+      if (w > width) width = w;
+    }
+
+    return [
+      for (final band in bands) ...[
+        if (band.gapAbove > aboveLimit)
+          _road(width, (band.gapAbove * 46).clamp(30.0, 600.0))
+        else if (band.gapAbove > 0)
+          SizedBox(height: (band.gapAbove * 12).clamp(0.0, 60.0)),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < band.tables.length; i++) ...[
+              if (i > 0 && band.gaps[i] > sideLimit)
+                _road(
+                  (band.gaps[i] * 38).clamp(40.0, 900.0),
+                  36.0 + band.tables[i].length * 54,
+                )
+              else
+                SizedBox(width: (band.gaps[i] * 38).clamp(0.0, 1500.0)),
+              if (i > 0) const SizedBox(width: 8),
+              _buildTableCard(
+                tableNumber: resolveTableAndRow(
+                  band.tables[i].first.globalRow,
+                  c.project.rowsPerTable,
+                ).tableNumber,
+                rows: band.tables[i],
+                controller: c,
+              ),
+            ],
+          ],
+        ),
+      ],
+    ];
+  }
+
+  Widget _road(double width, double height) {
+    return Container(
+      width: width,
+      height: height,
+      margin: const EdgeInsets.only(bottom: 8),
+      color: const Color(0xFFD6CBB8),
+      alignment: Alignment.center,
+      child: const Text(
+        'YOL',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF5C4D33),
+        ),
+      ),
     );
   }
 
@@ -781,4 +858,61 @@ class _FieldMapViewState extends State<FieldMapView> {
     }
     return map;
   }
+}
+
+/// Sahada yan yana duran masalar ve aralarındaki boşluklar.
+class SiteBand {
+  final List<List<GesRow>> tables = [];
+
+  /// Her masanın solundaki boşluk (panel eni biriminde).
+  final List<double> gaps = [];
+
+  /// Üstteki bantla arasındaki boşluk (panel boyu biriminde).
+  double gapAbove = 0;
+  double top = 0;
+  double bottom = 0;
+}
+
+/// Masaları DXF'teki yerlerine göre yukarıdan aşağıya bantlara ayırır.
+List<SiteBand> buildSiteBands(List<GesRow> rows) {
+  final byTable = <int, List<GesRow>>{};
+  for (final row in rows) {
+    byTable.putIfAbsent(row.table!, () => []).add(row);
+  }
+  final tables = byTable.values.toList()
+    ..sort((a, b) => b.first.top!.compareTo(a.first.top!));
+
+  final bands = <SiteBand>[];
+  for (final t in tables) {
+    final middle = (t.first.top! + t.first.bottom!) / 2;
+    if (bands.isEmpty || middle < bands.last.bottom) {
+      final band = SiteBand()
+        ..top = t.first.top!
+        ..bottom = t.first.bottom!;
+      if (bands.isNotEmpty) {
+        band.gapAbove = math.max(0, bands.last.bottom - band.top);
+      }
+      bands.add(band);
+    }
+    bands.last.tables.add(t);
+    bands.last.bottom = math.min(bands.last.bottom, t.first.bottom!);
+  }
+
+  final left = rows.map((r) => r.x!).reduce(math.min);
+  for (final band in bands) {
+    band.tables.sort((a, b) => a.first.x!.compareTo(b.first.x!));
+    var end = left;
+    for (final t in band.tables) {
+      band.gaps.add(math.max(0, t.first.x! - end));
+      end = t.first.x! + t.map((r) => r.panelCount).reduce(math.max);
+    }
+  }
+  return bands;
+}
+
+/// Sık görülen boşluktan belirgin geniş olanlar yol sayılır.
+double roadLimit(Iterable<double> gaps) {
+  final sorted = gaps.where((g) => g > 0.05).toList()..sort();
+  if (sorted.isEmpty) return double.infinity;
+  return sorted[sorted.length ~/ 2] * 1.5;
 }
