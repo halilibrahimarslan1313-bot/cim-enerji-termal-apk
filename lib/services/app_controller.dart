@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -841,10 +842,8 @@ class DxfParserService {
 
     final tables = _rectangles(frames);
     if (tables.isEmpty || panels.isEmpty) {
-      throw const FormatException(
-        'DXF dosyasında masa ve panel çizimi bulunamadı. '
-        '"MASA" ve "PANEL" katmanları gerekli.',
-      );
+      // Katman adları farklıysa paneller şekillerinden bulunur.
+      return _build(_DxfShapes.tableRows(content), fileName);
     }
 
     // Alttan üste, soldan sağa (M1, M2, ... sırası).
@@ -854,10 +853,17 @@ class DxfParserService {
 
     panels.sort((a, b) => a.x1.compareTo(b.x1));
 
+    return _build(
+      [for (final t in tables) _panelRows(t, _inside(t, panels))],
+      fileName,
+    );
+  }
+
+  static GesProject _build(List<List<int>> tables, String fileName) {
     final rows = <GesRow>[];
     var rowsPerTable = 1;
     for (var t = 0; t < tables.length; t++) {
-      final counts = _panelRows(tables[t], _inside(tables[t], panels));
+      final counts = tables[t];
       if (counts.length > rowsPerTable) rowsPerTable = counts.length;
       for (var r = 0; r < counts.length; r++) {
         rows.add(GesRow(
@@ -1013,4 +1019,386 @@ class DxfParserService {
       ..sort((a, b) => tops[b]!.compareTo(tops[a]!));
     return [for (final k in keys) counts[k]!];
   }
+}
+
+/// Bir çizim nesnesi: tipi ve grup kodları (sırasıyla).
+class _Ent {
+  final String type;
+  final List<MapEntry<int, String>> codes = [];
+  _Ent(this.type);
+
+  String text(int code) {
+    for (final c in codes) {
+      if (c.key == code) return c.value;
+    }
+    return '';
+  }
+
+  double num_(int code, [double fallback = 0]) =>
+      double.tryParse(text(code)) ?? fallback;
+
+  List<double> all(int code) => [
+        for (final c in codes)
+          if (c.key == code) double.tryParse(c.value) ?? 0,
+      ];
+}
+
+/// Dörtgen şekil: merkez, iki kenar uzunluğu ve ilk kenarın açısı.
+class _Quad {
+  final double cx, cy, a, b, angle;
+  _Quad(this.cx, this.cy, this.a, this.b, this.angle);
+}
+
+/// Katman adına bakmadan panel dörtgenlerini bulup masa ve sıralara ayırır.
+class _DxfShapes {
+  static const _maxShapes = 300000;
+
+  static List<List<int>> tableRows(String content) {
+    final entities = <_Ent>[];
+    final blocks = <String, List<_Ent>>{};
+    _read(content, entities, blocks);
+
+    final quads = <_Quad>[];
+    _collect(entities, blocks, (p) => p, quads, 0);
+
+    // En çok tekrar eden, panel oranlarına uyan ölçü panel kabul edilir.
+    final groups = <String, List<_Quad>>{};
+    for (final q in quads) {
+      final long = math.max(q.a, q.b), short = math.min(q.a, q.b);
+      if (short <= 0) continue;
+      final ratio = long / short;
+      if (ratio < 1.2 || ratio > 3.2) continue;
+      final key = '${(math.log(long) * 40).round()}_'
+          '${(math.log(short) * 40).round()}';
+      groups.putIfAbsent(key, () => []).add(q);
+    }
+    // Yuvarlama farkı olan yakın ölçüler birlikte sayılır.
+    List<_Quad> near(String key) {
+      final parts = key.split('_').map(int.parse).toList();
+      return [
+        for (var i = -1; i <= 1; i++)
+          for (var j = -1; j <= 1; j++)
+            ...?groups['${parts[0] + i}_${parts[1] + j}'],
+      ];
+    }
+
+    var panels = <_Quad>[];
+    for (final key in groups.keys) {
+      final found = near(key);
+      if (found.length > panels.length) panels = found;
+    }
+    if (panels.length < 4) {
+      throw const FormatException(
+        'DXF dosyasında panel olarak tanınan dörtgenler bulunamadı.',
+      );
+    }
+
+    // Saha döndürülmüş çizildiyse düzleştirilir.
+    final first = panels.first;
+    final turn = first.angle % (math.pi / 2);
+    final cos = math.cos(-turn), sin = math.sin(-turn);
+    final quarter = ((first.angle - turn) / (math.pi / 2)).round().isOdd;
+    final dx = quarter ? first.b : first.a;
+    final dy = quarter ? first.a : first.b;
+
+    final seen = <String>{};
+    final points = <math.Point<double>>[];
+    for (final q in panels) {
+      final x = q.cx * cos - q.cy * sin;
+      final y = q.cx * sin + q.cy * cos;
+      if (seen.add('${(x / dx * 4).round()}_${(y / dy * 4).round()}')) {
+        points.add(math.Point(x, y));
+      }
+    }
+
+    // Yatay sıralar, sonra boşluklardan masa parçaları.
+    points.sort((a, b) => a.y.compareTo(b.y));
+    final parts = <List<math.Point<double>>>[];
+    var i = 0;
+    while (i < points.length) {
+      var j = i + 1;
+      while (j < points.length && points[j].y - points[j - 1].y < dy * 0.5) {
+        j++;
+      }
+      final line = points.sublist(i, j)..sort((a, b) => a.x.compareTo(b.x));
+      var from = 0;
+      for (var k = 1; k <= line.length; k++) {
+        if (k == line.length || line[k].x - line[k - 1].x > dx * 1.5) {
+          parts.add(line.sublist(from, k));
+          from = k;
+        }
+      }
+      i = j;
+    }
+
+    // Üst üste duran aynı hizadaki parçalar tek masadır.
+    final tables = <List<List<math.Point<double>>>>[];
+    final open = <String, List<List<math.Point<double>>>>{};
+    for (final part in parts) {
+      final key = '${(part.first.x / dx).round()}_${(part.last.x / dx).round()}';
+      final table = open[key];
+      if (table != null && part.first.y - table.last.first.y < dy * 1.35) {
+        table.add(part);
+      } else {
+        open[key] = [part];
+        tables.add(open[key]!);
+      }
+    }
+    return [
+      for (final t in tables) [for (final part in t.reversed) part.length],
+    ];
+  }
+
+  static void _read(
+    String content,
+    List<_Ent> entities,
+    Map<String, List<_Ent>> blocks,
+  ) {
+    final lines = content.split('\n');
+    var section = '';
+    _Ent? current;
+    _Ent? polyline;
+    List<_Ent>? block;
+
+    void flush() {
+      final e = current;
+      current = null;
+      if (e == null) return;
+      if (e.type == 'SECTION') {
+        section = e.text(2);
+        return;
+      }
+      if (e.type == 'BLOCK') {
+        block = blocks.putIfAbsent(e.text(2), () => []);
+        return;
+      }
+      // Eski tip POLYLINE köşeleri VERTEX olarak gelir.
+      if (e.type == 'VERTEX') {
+        polyline?.codes
+            .addAll(e.codes.where((c) => c.key == 10 || c.key == 20));
+        return;
+      }
+      final target = section == 'ENTITIES'
+          ? entities
+          : (section == 'BLOCKS' ? block : null);
+      if (e.type == 'POLYLINE') {
+        polyline = _Ent('LWPOLYLINE')
+          ..codes.addAll(e.codes.where((c) => c.key == 70));
+        target?.add(polyline!);
+        return;
+      }
+      target?.add(e);
+    }
+
+    for (var i = 0; i + 1 < lines.length; i += 2) {
+      final code = int.tryParse(lines[i].trim());
+      final value = lines[i + 1].trim();
+      if (code == 0) {
+        flush();
+        current = _Ent(value);
+      } else if (code != null) {
+        current?.codes.add(MapEntry(code, value));
+      }
+    }
+    flush();
+  }
+
+  static void _collect(
+    List<_Ent> entities,
+    Map<String, List<_Ent>> blocks,
+    math.Point<double> Function(math.Point<double>) place,
+    List<_Quad> out,
+    int depth,
+  ) {
+    final lines = <_Seg>[];
+
+    void add(List<math.Point<double>> p) {
+      if (out.length >= _maxShapes) return;
+      final q = [for (final v in p) place(v)];
+      final a = q[0].distanceTo(q[1]), b = q[1].distanceTo(q[2]);
+      final d1 = q[0].distanceTo(q[2]), d2 = q[1].distanceTo(q[3]);
+      // Köşegenleri eşit olmayan dörtgen dikdörtgen değildir.
+      if (a <= 0 || b <= 0 || (d1 - d2).abs() > d1 * 0.02) return;
+      out.add(_Quad(
+        (q[0].x + q[2].x) / 2,
+        (q[0].y + q[2].y) / 2,
+        a,
+        b,
+        math.atan2(q[1].y - q[0].y, q[1].x - q[0].x),
+      ));
+    }
+
+    for (final e in entities) {
+      if (e.type == 'LINE') {
+        lines.add(_Seg(e.num_(10), e.num_(20), e.num_(11), e.num_(21)));
+      } else if (e.type == 'LWPOLYLINE') {
+        final x = e.all(10), y = e.all(20);
+        final p = [
+          for (var i = 0; i < x.length && i < y.length; i++)
+            math.Point(x[i], y[i]),
+        ];
+        if (p.length == 5 && p.first.distanceTo(p.last) < _tol) {
+          p.removeLast();
+          add(p);
+        } else if (p.length == 4 && e.num_(70).toInt() & 1 == 1) {
+          add(p);
+        }
+      } else if (e.type == 'SOLID' || e.type == '3DFACE') {
+        // SOLID köşe sırası 1-2-4-3 şeklindedir.
+        final order = e.type == 'SOLID' ? [0, 1, 3, 2] : [0, 1, 2, 3];
+        add([
+          for (final k in order) math.Point(e.num_(10 + k), e.num_(20 + k)),
+        ]);
+      } else if (e.type == 'INSERT' && depth < 6) {
+        _insert(e, blocks, place, out, depth);
+      }
+    }
+    final used = <_Seg>{};
+    for (final r in [..._grid(lines, used), ..._DxfRects.find(
+      [for (final l in lines) if (!used.contains(l)) l],
+    )]) {
+      add([
+        math.Point(r.x1, r.y1),
+        math.Point(r.x2, r.y1),
+        math.Point(r.x2, r.y2),
+        math.Point(r.x1, r.y2),
+      ]);
+    }
+  }
+
+  /// Masayı boydan boya bölen çizgilerden (ızgara) panel hücreleri çıkarır.
+  static List<_Box> _grid(List<_Seg> lines, Set<_Seg> used) {
+    String key(double a, double b) =>
+        '${a.toStringAsFixed(2)}_${b.toStringAsFixed(2)}';
+    final verticals = <String, List<_Seg>>{};
+    final horizontals = <int, List<_Seg>>{};
+    for (final l in lines) {
+      if (l.vertical) {
+        verticals.putIfAbsent(key(l.y1, l.y2), () => []).add(l);
+      } else if (l.horizontal) {
+        horizontals.putIfAbsent((l.x1 * 2).floor(), () => []).add(l);
+      }
+    }
+    final cells = <_Box>[];
+    for (final group in verticals.values) {
+      group.sort((a, b) => a.x1.compareTo(b.x1));
+      final y1 = group.first.y1, y2 = group.first.y2;
+      var start = 0;
+      while (start < group.length) {
+        // Aynı boyda boydan boya yatay çizgisi olan en geniş aralık.
+        final left = group[start].x1;
+        final bucket = (left * 2).floor();
+        final near = [
+          for (var k = bucket - 1; k <= bucket + 1; k++) ...?horizontals[k],
+        ].where((h) => (h.x1 - left).abs() < 0.02).toList();
+        var end = -1;
+        for (final h in near.where((h) => (h.y1 - y1).abs() < 0.02)) {
+          final i = group.lastIndexWhere((v) => (v.x1 - h.x2).abs() < 0.02);
+          if (i > end) end = i;
+        }
+        if (end - start < 2) {
+          start++;
+          continue;
+        }
+        final right = group[end].x1;
+        final across = near
+            .where((h) =>
+                (h.x2 - right).abs() < 0.02 &&
+                h.y1 > y1 - 0.02 &&
+                h.y1 < y2 + 0.02)
+            .toList();
+        final xs = _unique([for (var i = start; i <= end; i++) group[i].x1]);
+        final ys = _unique([for (final h in across) h.y1]);
+        if (xs.length > 2 && ys.length > 1 && (ys.last - y2).abs() < 0.02) {
+          used.addAll(group.sublist(start, end + 1));
+          used.addAll(across);
+          for (var i = 0; i + 1 < xs.length; i++) {
+            for (var j = 0; j + 1 < ys.length; j++) {
+              cells.add(_Box(xs[i], ys[j], xs[i + 1], ys[j + 1]));
+            }
+          }
+        }
+        start = end + 1;
+      }
+    }
+    return cells;
+  }
+
+  static List<double> _unique(List<double> values) {
+    values.sort();
+    final result = <double>[];
+    for (final v in values) {
+      if (result.isEmpty || v - result.last > 0.02) result.add(v);
+    }
+    return result;
+  }
+
+  static void _insert(
+    _Ent e,
+    Map<String, List<_Ent>> blocks,
+    math.Point<double> Function(math.Point<double>) place,
+    List<_Quad> out,
+    int depth,
+  ) {
+    final block = blocks[e.text(2)];
+    if (block == null) return;
+    final sx = e.num_(41, 1), sy = e.num_(42, 1);
+    final angle = e.num_(50) * math.pi / 180;
+    final cos = math.cos(angle), sin = math.sin(angle);
+    final columns = math.max(1, e.num_(70, 1).toInt());
+    final rows = math.max(1, e.num_(71, 1).toInt());
+
+    for (var c = 0; c < columns; c++) {
+      for (var r = 0; r < rows; r++) {
+        if (out.length >= _maxShapes) return;
+        math.Point<double> local(math.Point<double> p) {
+          final x = p.x * sx + c * e.num_(44);
+          final y = p.y * sy + r * e.num_(45);
+          return place(math.Point(
+            e.num_(10) + x * cos - y * sin,
+            e.num_(20) + x * sin + y * cos,
+          ));
+        }
+
+        final before = out.length;
+        _collect(block, blocks, local, out, depth + 1);
+        if (out.length != before) continue;
+
+        // Dörtgen içermeyen blok: dış sınırı tek panel sayılır.
+        final xs = <double>[], ys = <double>[];
+        for (final b in block) {
+          if (b.type == 'LINE' || b.type == 'LWPOLYLINE') {
+            xs.addAll(b.all(10));
+            ys.addAll(b.all(20));
+            xs.addAll(b.all(11));
+            ys.addAll(b.all(21));
+          }
+        }
+        if (xs.isEmpty || ys.isEmpty) continue;
+        final x1 = xs.reduce(math.min), x2 = xs.reduce(math.max);
+        final y1 = ys.reduce(math.min), y2 = ys.reduce(math.max);
+        final q = [
+          local(math.Point(x1, y1)),
+          local(math.Point(x2, y1)),
+          local(math.Point(x2, y2)),
+          local(math.Point(x1, y2)),
+        ];
+        final a = q[0].distanceTo(q[1]), b = q[1].distanceTo(q[2]);
+        if (a <= 0 || b <= 0) continue;
+        out.add(_Quad(
+          (q[0].x + q[2].x) / 2,
+          (q[0].y + q[2].y) / 2,
+          a,
+          b,
+          math.atan2(q[1].y - q[0].y, q[1].x - q[0].x),
+        ));
+      }
+    }
+  }
+}
+
+/// Yatay çizgi çiftlerinden dikdörtgen bulur.
+class _DxfRects {
+  static List<_Box> find(List<_Seg> lines) =>
+      DxfParserService._rectangles(lines);
 }
