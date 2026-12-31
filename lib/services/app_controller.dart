@@ -854,22 +854,36 @@ class DxfParserService {
     panels.sort((a, b) => a.x1.compareTo(b.x1));
 
     return _build(
-      [for (final t in tables) _panelRows(t, _inside(t, panels))],
+      [
+        for (final t in tables) _table(t, _panelRows(t, _inside(t, panels))),
+      ],
       fileName,
     );
   }
 
-  static GesProject _build(List<List<int>> tables, String fileName) {
+  /// Masa konumunu panel eni ve boyu birimine çevirir.
+  static _DxfTable _table(_Box t, List<int> counts) {
+    if (counts.isEmpty) return _DxfTable(counts, 0, 0, 0);
+    final width = (t.x2 - t.x1) / counts.reduce(math.max);
+    final height = (t.y2 - t.y1) / counts.length;
+    return _DxfTable(counts, t.x1 / width, t.y2 / height, t.y1 / height);
+  }
+
+  static GesProject _build(List<_DxfTable> tables, String fileName) {
     final rows = <GesRow>[];
     var rowsPerTable = 1;
     for (var t = 0; t < tables.length; t++) {
-      final counts = tables[t];
+      final counts = tables[t].counts;
       if (counts.length > rowsPerTable) rowsPerTable = counts.length;
       for (var r = 0; r < counts.length; r++) {
         rows.add(GesRow(
           globalRow: rows.length + 1,
           panelCount: counts[r],
           label: '${t + 1}. Masa ${r + 1}. Sıra',
+          table: t + 1,
+          x: tables[t].x,
+          top: tables[t].top,
+          bottom: tables[t].bottom,
         ));
       }
     }
@@ -1021,6 +1035,13 @@ class DxfParserService {
   }
 }
 
+/// Bir masanın sıra panel sayıları ve sahadaki konumu.
+class _DxfTable {
+  final List<int> counts;
+  final double x, top, bottom;
+  _DxfTable(this.counts, this.x, this.top, this.bottom);
+}
+
 /// Bir çizim nesnesi: tipi ve grup kodları (sırasıyla).
 class _Ent {
   final String type;
@@ -1053,7 +1074,7 @@ class _Quad {
 class _DxfShapes {
   static const _maxShapes = 300000;
 
-  static List<List<int>> tableRows(String content) {
+  static List<_DxfTable> tableRows(String content) {
     final entities = <_Ent>[];
     final blocks = <String, List<_Ent>>{};
     _read(content, entities, blocks);
@@ -1145,7 +1166,13 @@ class _DxfShapes {
       }
     }
     return [
-      for (final t in tables) [for (final part in t.reversed) part.length],
+      for (final t in tables)
+        _DxfTable(
+          [for (final part in t.reversed) part.length],
+          t.first.first.x / dx - 0.5,
+          t.last.first.y / dy + 0.5,
+          t.first.first.y / dy - 0.5,
+        ),
     ];
   }
 
