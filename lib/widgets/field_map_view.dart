@@ -19,8 +19,13 @@ import 'thermal_detail_dialog.dart';
 /// - Bir sıranın başlığına dokunulduğunda o sırada kaç panel olduğu gösterilir.
 class FieldMapView extends StatefulWidget {
   final AppController controller;
+  final VoidCallback? onUploadPressed;
 
-  const FieldMapView({super.key, required this.controller});
+  const FieldMapView({
+    super.key,
+    required this.controller,
+    this.onUploadPressed,
+  });
 
   @override
   State<FieldMapView> createState() => _FieldMapViewState();
@@ -286,6 +291,11 @@ class _FieldMapViewState extends State<FieldMapView> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final proj = c.project;
+
+    if (!c.hasLoadedProject || proj.rows.isEmpty) {
+      return _buildEmptyState(c);
+    }
+
     final tables = _groupRowsByTable(proj.rows, proj.rowsPerTable);
 
     final scanned = <int, int>{};
@@ -890,6 +900,138 @@ class _FieldMapViewState extends State<FieldMapView> {
       map.putIfAbsent(t, () => []).add(row);
     }
     return map;
+  }
+
+  Widget _buildEmptyState(AppController c) {
+    final uploadAction =
+        widget.onUploadPressed ?? () => c.pickAndLoadProjectFile();
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.border, width: 1.5),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryTeal.withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.architecture_rounded,
+                    size: 40,
+                    color: AppColors.primaryTeal,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Henüz Saha Dosyası Yüklenmedi',
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Dosya yüklenmeden ekranda panel gösterilmez. '
+                  'AutoCAD, TürkÇizim veya GES saha dosyanızı yüklediğinizde '
+                  'yalnızca o dosyadaki paneller ve sıralar haritada görünür.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.textSecondary,
+                    height: 1.4,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    _formatBadge('AutoCAD .DXF'),
+                    _formatBadge('.SVG'),
+                    _formatBadge('.KML'),
+                    _formatBadge('.JSON'),
+                    _formatBadge('.CSV'),
+                    _formatBadge('.TXT'),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: uploadAction,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.uploadYellow,
+                      foregroundColor: const Color(0xFF1E293B),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                    icon: const Icon(Icons.upload_file_rounded, size: 20),
+                    label: const Text(
+                      'Saha / AutoCAD Dosyası Yükle',
+                      style: TextStyle(fontSize: 13.5),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Text(
+                    'İpucu: Dosyanız ikili AutoCAD (.dwg) veya NetCAD (.ncz) ise '
+                    'AutoCAD / TürkÇizim / QCAD üzerinden "Farklı Kaydet → '
+                    'AutoCAD DXF (ASCII)" (.dxf) veya ".svg" olarak dışa aktarıp yükleyin.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textSecondary,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _formatBadge(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.primaryTeal.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: AppColors.primaryTeal.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: AppColors.primaryTeal,
+        ),
+      ),
+    );
   }
 }
 

@@ -276,6 +276,18 @@ class GesProject {
     );
   }
 
+  /// Henüz saha / AutoCAD dosyası yüklenmeden önceki boş başlangıç durumu.
+  factory GesProject.empty({int rowsPerTable = 2}) => GesProject(
+        id: 'empty_project',
+        projectName: 'Saha Dosyası Yüklenmedi',
+        siteCode: '---',
+        rowsPerTable: rowsPerTable.clamp(1, 4),
+        numberingMode: NumberingMode.perRow,
+        description: null,
+        loadedAt: DateTime.now(),
+        rows: const [],
+      );
+
   /// Teknik şartname Şekil 2 & 3'teki gibi varsayılan başlangıç projesi.
   factory GesProject.defaultEmptySample() => GesProject(
         id: 'default_cim_ges_01',

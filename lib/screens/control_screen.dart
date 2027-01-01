@@ -319,12 +319,18 @@ class ControlScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
-                  onPressed: () async {
-                    await c.addPreviewSimulationDemo();
-                    c.setTab(AppTab.mapReport);
-                  },
+                  onPressed: c.hasLoadedProject
+                      ? () async {
+                          await c.addPreviewSimulationDemo();
+                          c.setTab(AppTab.mapReport);
+                        }
+                      : null,
                   icon: const Icon(Icons.preview_rounded),
-                  label: const Text('Örnek Önizleme Verisi Yükle (PDF Hariç)'),
+                  label: Text(
+                    c.hasLoadedProject
+                        ? 'Örnek Önizleme Verisi Yükle (PDF Hariç)'
+                        : 'Önce Saha / AutoCAD Dosyası Yükleyin',
+                  ),
                 ),
               ],
             ),

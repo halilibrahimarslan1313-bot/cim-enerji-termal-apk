@@ -5,7 +5,9 @@
 ## Özellikler
 
 - **Türkçe Karakter Desteği:** Uygulama arayüzü ve A4 PDF raporlarında sorunsuz Türkçe karakter gösterimi için `DejaVuSans.ttf` ve `DejaVuSans-Bold.ttf` paketlenmiş durumdadır.
-- **Yakınlaştırılabilir / Kaydırılabilir Saha Haritası:** `.json`, `.csv` veya `.txt` GES sahası proje dosyaları yüklenir. Sağlam paneller **yeşil**, hotspot/arızalı paneller **kırmızı**, Wi-Fi kopması nedeniyle eksik kalan aralıklar **gri** görünür.
+- **Saha Dosyası Yüklenmeden Boş Ekran:** Uygulama açılışında örnek/varsayılan panel gösterilmez; yalnızca yüklediğiniz GES sahası / AutoCAD dosyasındaki paneller ve sıralar haritada yer alır.
+- **AutoCAD / TürkÇizim ve Saha Dosyası Desteği:** **AutoCAD DXF (ASCII `.dxf`)**, **`.svg`**, **`.kml`**, **`.json`**, **`.csv`** ve **`.txt`** dosyaları desteklenir. DXF dosyalarında `LWPOLYLINE`, `POLYLINE`, `SOLID`/`3DFACE`, `LINE` kapalı dikdörtgenleri, `BLOCK`/`INSERT` ve `MINSERT` dizileri katman seçimiyle aktarılır. Türkçe Windows-1254 kodlaması desteklenir. İkili `.dwg` / `.ncz` dosyaları algılandığında DXF/SVG dönüşüm rehberi gösterilir.
+- **Yakınlaştırılabilir / Kaydırılabilir Saha Haritası:** Yüklenen sahada sağlam paneller **yeşil**, hotspot/arızalı paneller **kırmızı**, Wi-Fi kopması nedeniyle eksik kalan aralıklar **gri** görünür.
 - **2 Saniye Basılı Tutma (Jest Kontrolü):** Başlangıç paneline 2 saniye basılı tutularak parmak hareket yönüne (sola/sağa) sürüklenir; ayrı bir yön butonuna gerek kalmadan başlangıç noktası ve yön seçilir.
 - **Masa ve Sıra Yapısı Tanımlama:** *"1 masa kaç sıralı?"* (`1, 2, 3 veya 4`) seçilebilir. Örnek: 2 sıralı masada 3. sıra otomatik olarak `2. Masa, 1. Sıra` şeklinde kaydedilir.
 - **Numaralandırma Modu:** Hem sıra içi (`1, 2, 3...`) hem kümülatif (`21, 22...`) sayım desteklenir.

@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/ges_project.dart';
 import '../services/app_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cad_import_dialog.dart';
 import '../widgets/field_map_view.dart';
 import '../widgets/pdf_export_dialog.dart';
 import '../widgets/top_nav_bar.dart';
@@ -170,6 +172,64 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _handleUploadFile() async {
+    final result = await _controller.pickProjectFile();
+    if (!mounted || result.cancelled) return;
+
+    if (result.cadPreview != null) {
+      final imported = await showDialog<GesProject>(
+        context: context,
+        builder: (_) => CadImportDialog(
+          preview: result.cadPreview!,
+          initialRowsPerTable: _controller.project.rowsPerTable,
+        ),
+      );
+      if (imported != null) {
+        await _controller.loadCustomProject(imported);
+      }
+      return;
+    }
+
+    if (result.conversionRequired != null) {
+      final ex = result.conversionRequired!;
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, color: AppColors.warning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  ex.title,
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            ex.message,
+            style: const TextStyle(fontSize: 13),
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryTeal,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Anladım'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_controller.isLoading) {
@@ -193,7 +253,10 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       body: Column(
         children: [
-          TopNavBar(controller: _controller),
+          TopNavBar(
+            controller: _controller,
+            onUploadPressed: _handleUploadFile,
+          ),
           if (_controller.statusBanner != null) _buildStatusBanner(),
           Expanded(child: _buildBody()),
           _buildBottomActionBar(),
@@ -235,7 +298,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildBody() {
     switch (_controller.currentTab) {
       case AppTab.mapReport:
-        return FieldMapView(controller: _controller);
+        return FieldMapView(
+          controller: _controller,
+          onUploadPressed: _handleUploadFile,
+        );
       case AppTab.control:
         return ControlScreen(controller: _controller);
       case AppTab.connection:

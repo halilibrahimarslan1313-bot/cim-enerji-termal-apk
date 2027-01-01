@@ -4,13 +4,13 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
 import '../models/app_settings.dart';
 import '../models/esp32_status.dart';
 import '../models/ges_project.dart';
 import '../models/scan_record.dart';
 import 'backup_service.dart';
+import 'cad_parser_service.dart';
 import 'database_service.dart';
 import 'esp32_service.dart';
 import 'pdf_report_service.dart';
@@ -24,6 +24,24 @@ enum AppTab {
   connection,
 }
 
+/// Dosya yükleme sonucunu temsil eder (doğrudan yüklendi, CAD katman seçimi
+/// gerekiyor, ikili DWG/NCZ dönüşüm uyarısı veya iptal/hata).
+class FilePickResult {
+  final bool cancelled;
+  final GesProject? loadedProject;
+  final CadParsePreview? cadPreview;
+  final CadConversionRequiredException? conversionRequired;
+  final String? errorMessage;
+
+  const FilePickResult({
+    this.cancelled = false,
+    this.loadedProject,
+    this.cadPreview,
+    this.conversionRequired,
+    this.errorMessage,
+  });
+}
+
 class AppController extends ChangeNotifier {
   final DatabaseService db = DatabaseService();
   final WifiBridgeService wifiBridge = WifiBridgeService();
@@ -33,7 +51,8 @@ class AppController extends ChangeNotifier {
   final PdfReportService pdfService = PdfReportService();
 
   AppTab currentTab = AppTab.mapReport;
-  GesProject project = GesProject.defaultEmptySample();
+  GesProject project = GesProject.empty();
+  bool hasLoadedProject = false;
   String sessionId = '';
   AppSettings settings = const AppSettings();
   Esp32Status espStatus = const Esp32Status();
@@ -108,17 +127,9 @@ class AppController extends ChangeNotifier {
       ssid: settings.esp32Ssid,
     );
 
-    // Örnek saha şablonunu yükle (assets/samples/ornek_ges_saha.json)
-    try {
-      final raw =
-          await rootBundle.loadString('assets/samples/ornek_ges_saha.json');
-      project = ProjectParserService.parseFromContent(
-        content: raw,
-        fileName: 'ornek_ges_saha.json',
-      );
-    } catch (_) {
-      project = GesProject.defaultEmptySample();
-    }
+    // Dosya yüklenmeden ekranda hiçbir panel görünmez.
+    project = GesProject.empty();
+    hasLoadedProject = false;
 
     // Yarım kalan oturum kontrolü (Anlık Oturum Kurtarma)
     final incomplete = await db.getLatestIncompleteSession();
@@ -149,6 +160,7 @@ class AppController extends ChangeNotifier {
   Future<void> _startFreshSession(GesProject targetProject) async {
     sessionId = 'sess_${DateTime.now().millisecondsSinceEpoch}';
     project = targetProject;
+    hasLoadedProject = targetProject.rows.isNotEmpty;
     records.clear();
     highlightedFault = null;
     activeRow = targetProject.rows.isNotEmpty
@@ -189,8 +201,10 @@ class AppController extends ChangeNotifier {
         rowsPerTable: info.rowsPerTable,
         numberingMode: info.numberingMode,
       );
+      hasLoadedProject = project.rows.isNotEmpty;
     } catch (_) {
-      // Varsayılan proje ile devam et
+      project = GesProject.empty();
+      hasLoadedProject = false;
     }
 
     sessionId = info.sessionId;
@@ -238,56 +252,92 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Dosya Yükle (.json, .csv, .txt, .dxf)
-  Future<String?> pickAndLoadProjectFile() async {
+  /// Dosya Yükle (AutoCAD DXF, SVG, KML, JSON, CSV, TXT ve DWG/NCZ kontrolü)
+  Future<FilePickResult> pickProjectFile() async {
     try {
       final picked = await FilePicker.pickFiles(
-        dialogTitle: 'GES Sahası Proje Dosyası Seçin',
-        // Android .dxf uzantısını tanımadığı için filtre aşağıda yapılır.
+        dialogTitle: 'GES Sahası / AutoCAD Çizim Dosyası Seçin',
+        // Android .dxf / .dwg / .ncz uzantılarını gizlemesin diye `any` kullanılır.
         type: FileType.any,
       );
-      if (picked.isEmpty) return null;
+      if (picked.isEmpty) {
+        return const FilePickResult(cancelled: true);
+      }
 
       final file = picked.first;
-      final extension = file.name.split('.').last.toLowerCase();
-      if (!['json', 'csv', 'txt', 'dxf'].contains(extension)) {
-        throw const FormatException(
-          'Yalnızca .json, .csv, .txt veya .dxf dosyası seçin.',
-        );
-      }
-      final GesProject parsed;
+      final bytes = await file.xFile.readAsBytes();
+      final extension = file.name.contains('.')
+          ? file.name.split('.').last.toLowerCase()
+          : '';
+
       if (extension == 'dxf') {
-        // ANSI kodlu DXF dosyaları da açılsın diye hatalı karakterler atlanır.
-        parsed = DxfParserService.parse(
-          content: utf8.decode(
-            await file.xFile.readAsBytes(),
-            allowMalformed: true,
-          ),
-          fileName: file.name,
-        );
-      } else {
-        parsed = ProjectParserService.parseFromContent(
-          content: await file.xFile.readAsString(),
-          fileName: file.name,
-          fallbackRowsPerTable: project.rowsPerTable,
-        );
+        final decoded = CadParserService.decodeDrawingBytes(bytes);
+        // Önce konumlu (masa + yol boşluklu) yerel DxfParserService denenir.
+        try {
+          final parsed = DxfParserService.parse(
+            content: decoded,
+            fileName: file.name,
+          );
+          await loadCustomProject(parsed);
+          return FilePickResult(loadedProject: parsed);
+        } catch (_) {
+          // Döndürülmüş, MINSERT/blok veya çok katmanlı DXF için CadParserService devreye girer.
+          final preview = CadParserService.parseBytes(
+            bytes: bytes,
+            fileName: file.name,
+          );
+          return FilePickResult(cadPreview: preview);
+        }
       }
 
-      // Mevcut oturumu tamamlandı işaretle ve yeni proje ile yeni oturum aç
-      if (sessionId.isNotEmpty) {
-        await db.markSessionCompleted(sessionId);
+      if (CadParserService.isDrawingFile(file.name, bytes)) {
+        final preview = CadParserService.parseBytes(
+          bytes: bytes,
+          fileName: file.name,
+        );
+        return FilePickResult(cadPreview: preview);
       }
-      await _startFreshSession(parsed);
-      currentTab = AppTab.mapReport;
-      statusBanner =
-          '${parsed.projectName} yüklendi (${parsed.rows.length} sıra, ${parsed.totalPanels} panel).';
+
+      final content = CadParserService.decodeDrawingBytes(bytes);
+      final parsed = ProjectParserService.parseFromContent(
+        content: content,
+        fileName: file.name,
+        fallbackRowsPerTable: project.rowsPerTable,
+      );
+
+      await loadCustomProject(parsed);
+      return FilePickResult(loadedProject: parsed);
+    } on CadConversionRequiredException catch (e) {
+      statusBanner = e.title;
       notifyListeners();
-      return statusBanner;
+      return FilePickResult(conversionRequired: e);
     } catch (e) {
-      statusBanner = 'Dosya yükleme hatası: $e';
+      final msg = 'Dosya yükleme hatası: $e';
+      statusBanner = msg;
       notifyListeners();
-      return statusBanner;
+      return FilePickResult(errorMessage: msg);
     }
+  }
+
+  /// Eski çağrılar için doğrudan yükleme sarmalayıcısı.
+  Future<String?> pickAndLoadProjectFile() async {
+    final result = await pickProjectFile();
+    if (result.cancelled) return null;
+    if (result.cadPreview != null) {
+      try {
+        final proj = result.cadPreview!.buildProject(
+          selectedLayers: result.cadPreview!.defaultSelectedLayers,
+          rowsPerTable: project.rowsPerTable,
+        );
+        await loadCustomProject(proj);
+        return statusBanner;
+      } catch (e) {
+        statusBanner = 'Çizim aktarma hatası: $e';
+        notifyListeners();
+        return statusBanner;
+      }
+    }
+    return statusBanner;
   }
 
   Future<void> loadCustomProject(GesProject newProject) async {
@@ -295,8 +345,9 @@ class AppController extends ChangeNotifier {
       await db.markSessionCompleted(sessionId);
     }
     await _startFreshSession(newProject);
+    currentTab = AppTab.mapReport;
     statusBanner =
-        '${newProject.projectName} hazır (${newProject.rows.length} sıra, ${newProject.totalPanels} panel).';
+        '${newProject.projectName} yüklendi (${newProject.rows.length} sıra, ${newProject.totalPanels} panel).';
     notifyListeners();
   }
 
@@ -653,7 +704,12 @@ class AppController extends ChangeNotifier {
   /// Görsel arayüz ve jest testleri için claramente ayrılmış önizleme verisi.
   /// `fromEsp32 = false` olarak işaretlenir; gerçek PDF raporuna DAHİL EDİLMEZ!
   Future<void> addPreviewSimulationDemo() async {
-    if (project.rows.isEmpty) return;
+    if (!hasLoadedProject || project.rows.isEmpty) {
+      statusBanner =
+          'Önce "Dosya Yükle" ile bir GES sahası veya AutoCAD (.dxf/.svg) dosyası yükleyin.';
+      notifyListeners();
+      return;
+    }
     final row1 = project.rows.first;
     final row1Fault = row1.panelCount >= 4 ? 4 : 1;
     final row1MissingStart = row1.panelCount >= 8 ? 6 : 2;

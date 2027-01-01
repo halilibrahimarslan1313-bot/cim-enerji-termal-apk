@@ -7,8 +7,13 @@ import '../theme/app_theme.dart';
 /// CİM ENERJİ | Harita / Rapor | Kontrol | Bağlantı | Eksikleri Eşitle (Sync) | Dosya Yükle
 class TopNavBar extends StatelessWidget {
   final AppController controller;
+  final VoidCallback? onUploadPressed;
 
-  const TopNavBar({super.key, required this.controller});
+  const TopNavBar({
+    super.key,
+    required this.controller,
+    this.onUploadPressed,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -100,7 +105,7 @@ class TopNavBar extends StatelessWidget {
                   icon: Icons.upload_file_rounded,
                   bgColor: AppColors.uploadYellow,
                   fgColor: const Color(0xFF1E293B),
-                  onTap: () => controller.pickAndLoadProjectFile(),
+                  onTap: onUploadPressed ?? () => controller.pickAndLoadProjectFile(),
                 ),
               ],
             ),
