@@ -40,10 +40,22 @@ class _FieldMapViewState extends State<FieldMapView> {
   Offset? _gestureStartGlobal;
   ScanDirection? _gesturePreviewDirection;
 
+  /// Yalnızca üstteki bilgi kutusunu yeniler; harita yeniden çizilmez.
+  final ValueNotifier<int> _overlayTick = ValueNotifier<int>(0);
+
+  // Her çizimde bir kez hazırlanan hızlı erişim tabloları.
+  Map<int, int> _rowScanned = const {};
+  Map<int, int> _rowOffset = const {};
+
+  // Saha yerleşimi, proje değişmedikçe yeniden hesaplanmaz.
+  List<GesRow>? _bandRows;
+  List<SiteBand> _bands = const [];
+
   @override
   void dispose() {
     _cancelGestureTimers();
     _transformController.dispose();
+    _overlayTick.dispose();
     super.dispose();
   }
 
@@ -61,14 +73,13 @@ class _FieldMapViewState extends State<FieldMapView> {
   ) {
     _cancelGestureTimers();
     final startedAt = DateTime.now();
-    setState(() {
-      _gestureRow = globalRow;
-      _gesturePanel = panelInRow;
-      _gestureStartGlobal = event.position;
-      _gestureArmed = false;
-      _gesturePreviewDirection = null;
-      _holdProgress = 0.0;
-    });
+    _gestureRow = globalRow;
+    _gesturePanel = panelInRow;
+    _gestureStartGlobal = event.position;
+    _gestureArmed = false;
+    _gesturePreviewDirection = null;
+    _holdProgress = 0.0;
+    _overlayTick.value++;
 
     _progressTimer = Timer.periodic(const Duration(milliseconds: 50), (t) {
       final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
@@ -77,9 +88,8 @@ class _FieldMapViewState extends State<FieldMapView> {
         t.cancel();
         return;
       }
-      setState(() {
-        _holdProgress = pct;
-      });
+      _holdProgress = pct;
+      _overlayTick.value++;
       if (pct >= 1.0) t.cancel();
     });
 
@@ -90,6 +100,7 @@ class _FieldMapViewState extends State<FieldMapView> {
         _gestureArmed = true;
         _holdProgress = 1.0;
       });
+      _overlayTick.value++;
     });
   }
 
@@ -108,9 +119,8 @@ class _FieldMapViewState extends State<FieldMapView> {
           delta.dx < 0 ? ScanDirection.rightToLeft : ScanDirection.leftToRight;
       if (dir != _gesturePreviewDirection) {
         HapticFeedback.selectionClick();
-        setState(() {
-          _gesturePreviewDirection = dir;
-        });
+        _gesturePreviewDirection = dir;
+        _overlayTick.value++;
       }
     }
   }
@@ -138,16 +148,17 @@ class _FieldMapViewState extends State<FieldMapView> {
   void _resetGesture() {
     _cancelGestureTimers();
     if (!mounted) return;
-    if (_gestureRow != null || _gestureArmed) {
-      setState(() {
-        _gestureRow = null;
-        _gesturePanel = null;
-        _gestureArmed = false;
-        _gestureStartGlobal = null;
-        _gesturePreviewDirection = null;
-        _holdProgress = 0.0;
-      });
-    }
+    if (_gestureRow == null && !_gestureArmed) return;
+    final wasArmed = _gestureArmed;
+    _gestureRow = null;
+    _gesturePanel = null;
+    _gestureArmed = false;
+    _gestureStartGlobal = null;
+    _gesturePreviewDirection = null;
+    _holdProgress = 0.0;
+    _overlayTick.value++;
+    // Panel vurgusu yalnızca 2 sn dolduysa çizildiği için o zaman yenilenir.
+    if (wasArmed) setState(() {});
   }
 
   void _onPanelTap(int globalRow, int panelInRow) {
@@ -277,6 +288,21 @@ class _FieldMapViewState extends State<FieldMapView> {
     final proj = c.project;
     final tables = _groupRowsByTable(proj.rows, proj.rowsPerTable);
 
+    final scanned = <int, int>{};
+    for (final r in c.records.values) {
+      if (r.status == PanelStatus.ok || r.status == PanelStatus.faulty) {
+        scanned[r.globalRow] = (scanned[r.globalRow] ?? 0) + 1;
+      }
+    }
+    _rowScanned = scanned;
+    final offsets = <int, int>{};
+    var total = 0;
+    for (final r in proj.rows) {
+      offsets[r.globalRow] = total;
+      total += r.panelCount;
+    }
+    _rowOffset = offsets;
+
     return Column(
       children: [
         // Harita üst bilgi ve renk göstergesi
@@ -302,7 +328,8 @@ class _FieldMapViewState extends State<FieldMapView> {
                     maxScale: 3.5,
                     panEnabled: !_gestureArmed,
                     scaleEnabled: !_gestureArmed,
-                    child: Padding(
+                    child: RepaintBoundary(
+                      child: Padding(
                       padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -320,15 +347,21 @@ class _FieldMapViewState extends State<FieldMapView> {
                         ],
                       ),
                     ),
+                    ),
                   ),
                   // 2 saniye basılı tutma görsel geri bildirimi
-                  if (_gestureRow != null && _gesturePanel != null)
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      right: 10,
-                      child: _buildGestureOverlay(),
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    right: 10,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _overlayTick,
+                      builder: (context, tick, child) =>
+                          _gestureRow != null && _gesturePanel != null
+                              ? _buildGestureOverlay()
+                              : const SizedBox.shrink(),
                     ),
+                  ),
                   // Sağ alt zoom sıfırlama butonu
                   Positioned(
                     bottom: 10,
@@ -355,7 +388,11 @@ class _FieldMapViewState extends State<FieldMapView> {
 
   /// Masaları sahadaki yerleşimine göre, yolları boş bırakarak çizer.
   List<Widget> _buildSite(AppController c) {
-    final bands = buildSiteBands(c.project.rows);
+    if (!identical(_bandRows, c.project.rows)) {
+      _bandRows = c.project.rows;
+      _bands = buildSiteBands(c.project.rows);
+    }
+    final bands = _bands;
     final sideLimit = roadLimit([
       for (final b in bands) ...b.gaps.skip(1),
     ]);
@@ -496,7 +533,8 @@ class _FieldMapViewState extends State<FieldMapView> {
     required AppController controller,
   }) {
     final proj = controller.project;
-    return Container(
+    return RepaintBoundary(
+      child: Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -524,6 +562,7 @@ class _FieldMapViewState extends State<FieldMapView> {
           for (final row in rows) _buildRowStrip(row, proj, controller),
         ],
       ),
+      ),
     );
   }
 
@@ -536,11 +575,7 @@ class _FieldMapViewState extends State<FieldMapView> {
     final isRobotRow = controller.activeRow == row.globalRow;
     final useCum = proj.numberingMode == NumberingMode.cumulative;
 
-    final rowScanned = controller.records.values
-        .where((r) =>
-            r.globalRow == row.globalRow &&
-            (r.status == PanelStatus.ok || r.status == PanelStatus.faulty))
-        .length;
+    final rowScanned = _rowScanned[row.globalRow] ?? 0;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -598,11 +633,9 @@ class _FieldMapViewState extends State<FieldMapView> {
                   isRobotRow && controller.activePanelInRow == panelIndex;
               final isHoldingThis =
                   _gestureRow == row.globalRow && _gesturePanel == panelIndex;
-              final displayNum = proj.displayPanelNumber(
-                row.globalRow,
-                panelIndex,
-                proj.numberingMode,
-              );
+              final displayNum = useCum
+                  ? (_rowOffset[row.globalRow] ?? 0) + panelIndex
+                  : panelIndex;
 
               return Listener(
                 onPointerDown: (e) =>
@@ -615,7 +648,7 @@ class _FieldMapViewState extends State<FieldMapView> {
                 child: GestureDetector(
                   onTap: () => _onPanelTap(row.globalRow, panelIndex),
                   child: _panelTile(
-                    displayNumber: useCum ? displayNum : panelIndex,
+                    displayNumber: displayNum,
                     status: status,
                     isRobotHere: isRobotHere,
                     isHolding: isHoldingThis,
